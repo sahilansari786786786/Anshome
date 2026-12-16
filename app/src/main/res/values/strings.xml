@@ -1,0 +1,25 @@
+<resources>
+    <string name="app_name">Answer Home</string>
+    <string name="tab_ask">Ask</string>
+    <string name="tab_friends">Friends</string>
+    <string name="tab_saved">Library</string>
+    <string name="tab_router">Profile</string>
+    <string name="auth_title">Answer Home</string>
+    <string name="auth_subtitle">Fast rotating multi-provider AI answers, study friends chat, and Supabase auth.</string>
+    <string name="age_gate_label">I confirm I am 18 years or older</string>
+    <string name="age_gate_required">Confirm you are 18+ to continue with authentication.</string>
+    <string name="continue_google">Continue with Google</string>
+    <string name="sign_in_email">Sign In</string>
+    <string name="create_account">Create Account</string>
+    <string name="continue_guest">Continue as Guest</string>
+    <string name="ask_placeholder">Ask anything for your class or subject, or attach a photo…</string>
+    <string name="ask_button">Ask</string>
+    <string name="structured_mode">Structured Brief</string>
+    <string name="attach_photo">Attach photo</string>
+    <string name="clear_photo">Remove photo</string>
+    <string name="no_answers_yet">Your Answer Studio is ready</string>
+    <string name="no_answers_hint">Pick your class and subject, ask a question, or attach a photo. Tap any answer to reply or resize it from 1 sentence to a deep dive.</string>
+    <string name="search_library">Search saved answers…</string>
+    <string name="search_friends">Search or add friend by name…</string>
+    <string name="sign_out">Sign Out</string>
+</resources>

@@ -1,0 +1,8 @@
+{
+  "name": "Answer Home",
+  "description": "Multi-provider rotating AI Q&A assistant with Groq, OpenRouter, Cloudflare Workers AI, and Supabase authentication.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

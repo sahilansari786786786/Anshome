@@ -1,0 +1,291 @@
+# Answer Home — Rotating AI + Supabase Auth Code Bundle
+
+## 1. Environment Secrets (.env / Secrets Panel)
+GROQ_API_KEY="YOUR_GROQ_API_KEY"
+OPENROUTER_API_KEY="YOUR_OPENROUTER_API_KEY"
+CLOUDFLARE_API_TOKEN="YOUR_CLOUDFLARE_API_TOKEN"
+CLOUDFLARE_ACCOUNT_ID="YOUR_CLOUDFLARE_ACCOUNT_ID"
+VITE_SUPABASE_URL="https://YOUR_PROJECT_REF.supabase.co"
+VITE_SUPABASE_ANON_KEY="YOUR_SUPABASE_ANON_OR_PUBLISHABLE_KEY"
+
+## 2. Rotating AI Router (server/aiRouter.ts)
+export type AiProviderId = 'groq' | 'openrouter' | 'cloudflare';
+
+export interface AiCallOptions {
+  prompt: string;
+  systemInstruction?: string;
+  imageBase64?: string;
+  imageMimeType?: string;
+  jsonSchema?: Record<string, unknown>;
+  expectJsonArray?: boolean;
+  lowThinking?: boolean;
+}
+
+export interface AiCallResult {
+  text: string;
+  provider: AiProviderId;
+}
+
+let rotationCursor = 0;
+const providerCooldownUntil = new Map<AiProviderId, number>();
+
+function getCooldownMs(err: unknown): number {
+  const msg = err instanceof Error ? err.message : String(err);
+  if (/billing|payment|402|credit|insufficient|API_KEY_INVALID|PERMISSION_DENIED/i.test(msg)) return 5 * 60 * 1000;
+  if (/429|RESOURCE_EXHAUSTED|quota|rate.?limit|too many requests|limit exceeded/i.test(msg)) return 60 * 1000;
+  return 15 * 1000;
+}
+
+function isCoolingDown(until?: number): boolean {
+  return Boolean(until && until > Date.now());
+}
+
+function stripQuotes(val?: string): string {
+  return (val || '').trim().replace(/^["']|["']$/g, '').trim();
+}
+
+function getGroqKey(): string { return stripQuotes(process.env.GROQ_API_KEY); }
+function getOpenRouterKey(): string { return stripQuotes(process.env.OPENROUTER_API_KEY); }
+function getCloudflareConfig(): { token: string; accountId: string } | null {
+  const token = stripQuotes(process.env.CLOUDFLARE_API_TOKEN || process.env.CLOUDFLARE_API_KEY);
+  const accountId = stripQuotes(process.env.CLOUDFLARE_ACCOUNT_ID);
+  return token && accountId ? { token, accountId } : null;
+}
+
+export function getActiveProviders(): AiProviderId[] {
+  const active: AiProviderId[] = [];
+  if (getGroqKey()) active.push('groq');
+  if (getOpenRouterKey()) active.push('openrouter');
+  if (getCloudflareConfig()) active.push('cloudflare');
+  return active;
+}
+
+export function getProviderStatuses() {
+  return [
+    { id: 'groq', configured: Boolean(getGroqKey()), coolingDown: isCoolingDown(providerCooldownUntil.get('groq')) },
+    { id: 'openrouter', configured: Boolean(getOpenRouterKey()), coolingDown: isCoolingDown(providerCooldownUntil.get('openrouter')) },
+    { id: 'cloudflare', configured: Boolean(getCloudflareConfig()), coolingDown: isCoolingDown(providerCooldownUntil.get('cloudflare')) },
+  ];
+}
+
+export function parseJsonSafe<T>(raw: string, fallback: T): T {
+  const trimmed = raw.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
+  try {
+    return JSON.parse(trimmed) as T;
+  } catch {
+    const objStart = trimmed.indexOf('{');
+    const objEnd = trimmed.lastIndexOf('}');
+    const arrStart = trimmed.indexOf('[');
+    const arrEnd = trimmed.lastIndexOf(']');
+    const candidate =
+      arrStart !== -1 && (objStart === -1 || arrStart < objStart) && arrEnd > arrStart
+        ? trimmed.slice(arrStart, arrEnd + 1)
+        : objStart !== -1 && objEnd > objStart
+          ? trimmed.slice(objStart, objEnd + 1)
+          : '';
+    if (candidate) {
+      try { return JSON.parse(candidate) as T; } catch { return fallback; }
+    }
+    return fallback;
+  }
+}
+
+async function callOpenAICompatible(
+  endpoint: string,
+  apiKey: string,
+  model: string,
+  extraHeaders: Record<string, string>,
+  opts: AiCallOptions,
+  supportsJsonObject: boolean
+): Promise<string> {
+  const sysText = opts.jsonSchema
+    ? `${opts.systemInstruction || ''}\nReturn ONLY valid JSON (${opts.expectJsonArray ? 'a JSON array' : 'a JSON object'}) with no markdown fences.`.trim()
+    : opts.systemInstruction;
+
+  const userContent = opts.imageBase64
+    ? [
+        { type: 'text', text: opts.prompt },
+        { type: 'image_url', image_url: { url: `data:${opts.imageMimeType || 'image/jpeg'};base64,${opts.imageBase64}` } },
+      ]
+    : opts.prompt;
+
+  const messages: Array<{ role: string; content: unknown }> = [];
+  if (sysText) messages.push({ role: 'system', content: sysText });
+  messages.push({ role: 'user', content: userContent });
+
+  const body: Record<string, unknown> = { model, messages, temperature: 0.3 };
+  if (opts.jsonSchema && supportsJsonObject && !opts.expectJsonArray) {
+    body.response_format = { type: 'json_object' };
+  }
+
+  const resp = await fetch(endpoint, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}`, ...extraHeaders },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(25000),
+  });
+  if (!resp.ok) throw new Error(`HTTP ${resp.status}: ${(await resp.text().catch(() => '')).slice(0, 220)}`);
+  const data = (await resp.json()) as { choices?: Array<{ message?: { content?: string } }> };
+  const text = data.choices?.[0]?.message?.content?.trim();
+  if (!text) throw new Error('Provider returned empty content.');
+  return text;
+}
+
+async function callGroq(opts: AiCallOptions): Promise<string> {
+  const key = getGroqKey();
+  if (!key) throw new Error('GROQ_API_KEY is not configured.');
+  const model = opts.imageBase64
+    ? stripQuotes(process.env.GROQ_VISION_MODEL) || 'meta-llama/llama-4-scout-17b-16e-instruct'
+    : stripQuotes(process.env.GROQ_MODEL) || 'llama-3.3-70b-versatile';
+  return callOpenAICompatible('https://api.groq.com/openai/v1/chat/completions', key, model, {}, opts, !opts.imageBase64);
+}
+
+async function callOpenRouter(opts: AiCallOptions): Promise<string> {
+  const key = getOpenRouterKey();
+  if (!key) throw new Error('OPENROUTER_API_KEY is not configured.');
+  const model = stripQuotes(process.env.OPENROUTER_MODEL) || 'openrouter/auto';
+  return callOpenAICompatible(
+    'https://openrouter.ai/api/v1/chat/completions',
+    key,
+    model,
+    { 'HTTP-Referer': stripQuotes(process.env.APP_URL) || 'http://localhost:3000', 'X-Title': 'Answer Home' },
+    opts,
+    !opts.imageBase64
+  );
+}
+
+async function callCloudflare(opts: AiCallOptions): Promise<string> {
+  const cf = getCloudflareConfig();
+  if (!cf) throw new Error('CLOUDFLARE_API_TOKEN or CLOUDFLARE_ACCOUNT_ID is not configured.');
+  const model = opts.imageBase64
+    ? stripQuotes(process.env.CLOUDFLARE_VISION_MODEL) || '@cf/meta/llama-3.2-11b-vision-instruct'
+    : stripQuotes(process.env.CLOUDFLARE_MODEL) || '@cf/meta/llama-3.3-70b-instruct-fp8-fast';
+
+  const sysText = opts.jsonSchema
+    ? `${opts.systemInstruction || ''}\nReturn ONLY valid JSON (${opts.expectJsonArray ? 'a JSON array' : 'a JSON object'}) with no markdown fences.`.trim()
+    : opts.systemInstruction;
+  const userContent = opts.imageBase64
+    ? [{ type: 'text', text: opts.prompt }, { type: 'image_url', image_url: { url: `data:${opts.imageMimeType || 'image/jpeg'};base64,${opts.imageBase64}` } }]
+    : opts.prompt;
+  const messages: Array<{ role: string; content: unknown }> = [];
+  if (sysText) messages.push({ role: 'system', content: sysText });
+  messages.push({ role: 'user', content: userContent });
+
+  const resp = await fetch(`https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(cf.accountId)}/ai/run/${model}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${cf.token}` },
+    body: JSON.stringify({ messages }),
+    signal: AbortSignal.timeout(25000),
+  });
+  if (!resp.ok) throw new Error(`Cloudflare HTTP ${resp.status}: ${(await resp.text().catch(() => '')).slice(0, 220)}`);
+  const data = (await resp.json()) as { success?: boolean; errors?: Array<{ message?: string }>; result?: { response?: string; choices?: Array<{ message?: { content?: string } }> } };
+  if (data.success === false) throw new Error(data.errors?.[0]?.message || 'Cloudflare Workers AI failed.');
+  const text = data.result?.response?.trim() || data.result?.choices?.[0]?.message?.content?.trim();
+  if (!text) throw new Error('Cloudflare returned empty response.');
+  return text;
+}
+
+const PROVIDER_RUNNERS: Record<AiProviderId, (opts: AiCallOptions) => Promise<string>> = {
+  groq: callGroq,
+  openrouter: callOpenRouter,
+  cloudflare: callCloudflare,
+};
+
+export async function runRotatingAi(opts: AiCallOptions): Promise<AiCallResult> {
+  const active = getActiveProviders();
+  if (active.length === 0) {
+    const err = new Error('No AI API keys configured.');
+    (err as Error & { statusCode?: number }).statusCode = 503;
+    throw err;
+  }
+  const start = rotationCursor % active.length;
+  rotationCursor = (rotationCursor + 1) % 1000000;
+  const rotated = active.map((_, i) => active[(start + i) % active.length]);
+  const ordered = [...rotated.filter((p) => !isCoolingDown(providerCooldownUntil.get(p))), ...rotated.filter((p) => isCoolingDown(providerCooldownUntil.get(p)))];
+
+  const errors: string[] = [];
+  for (const provider of ordered) {
+    try {
+      const text = await PROVIDER_RUNNERS[provider](opts);
+      providerCooldownUntil.delete(provider);
+      return { text, provider };
+    } catch (err) {
+      providerCooldownUntil.set(provider, Date.now() + getCooldownMs(err));
+      errors.push(`${provider}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+  const outErr = new Error(`All configured AI providers failed (${errors.join(' | ')})`);
+  (outErr as Error & { statusCode?: number }).statusCode = /429|quota|rate.?limit/i.test(outErr.message) ? 429 : 502;
+  throw outErr;
+}
+
+## 3. Supabase Client (src/lib/supabase.ts)
+import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+
+let cachedClient: SupabaseClient | null = null;
+let initialized = false;
+
+function normalizeSupabaseUrl(raw?: string): string | undefined {
+  let cleaned = raw?.trim().replace(/^["']|["']$/g, '').trim();
+  if (!cleaned) return undefined;
+  if (!/^https?:\/\//i.test(cleaned)) cleaned = `https://${cleaned}`;
+  try { return new URL(cleaned).origin; } catch { return cleaned.replace(/\/+$/, ''); }
+}
+
+export async function getSupabaseClient(): Promise<SupabaseClient | null> {
+  if (initialized) return cachedClient;
+  initialized = true;
+  let url = normalizeSupabaseUrl(import.meta.env.VITE_SUPABASE_URL as string | undefined);
+  let anonKey = (import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined)?.trim().replace(/^["']|["']$/g, '').trim();
+  if (!url || !anonKey) {
+    try {
+      const resp = await fetch('/api/auth/supabase-config');
+      if (resp.ok) {
+        const data = (await resp.json()) as { url?: string | null; anonKey?: string | null };
+        url = normalizeSupabaseUrl(data.url || undefined);
+        anonKey = data.anonKey?.trim().replace(/^["']|["']$/g, '').trim() || undefined;
+      }
+    } catch {}
+  }
+  if (url && anonKey) cachedClient = createClient(url, anonKey);
+  return cachedClient;
+}
+
+## 4. Supabase Auth Server Routes (in server.ts)
+function getSupabaseEnv(): { url: string | null; anonKey: string | null } {
+  let rawUrl = (process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL || '').trim().replace(/^["']|["']$/g, '').trim();
+  const anonKey = (process.env.VITE_SUPABASE_ANON_KEY || process.env.SUPABASE_ANON_KEY || '').trim().replace(/^["']|["']$/g, '').trim();
+  if (rawUrl && !/^https?:\/\//i.test(rawUrl)) rawUrl = `https://${rawUrl}`;
+  let cleanUrl: string | null = null;
+  if (rawUrl) {
+    try { cleanUrl = new URL(rawUrl).origin; } catch { cleanUrl = rawUrl.replace(/\/+$/, ''); }
+  }
+  return { url: cleanUrl, anonKey: anonKey || null };
+}
+
+app.get('/api/auth/supabase-config', (_req, res) => res.json(getSupabaseEnv()));
+
+app.get('/api/auth/google-ready', async (_req, res) => {
+  const { url, anonKey } = getSupabaseEnv();
+  if (!url || !anonKey) { res.json({ ready: false, reason: 'Supabase env missing.' }); return; }
+  try {
+    const resp = await fetch(`${url}/auth/v1/settings`, { headers: { apikey: anonKey } });
+    if (!resp.ok) { res.json({ ready: true, checkSkipped: true }); return; }
+    const settings = (await resp.json()) as { external?: { google?: boolean } };
+    res.json({ ready: settings.external?.google !== false });
+  } catch { res.json({ ready: true, checkSkipped: true }); }
+});
+
+app.post('/api/auth/supabase-session', async (req, res) => {
+  const { accessToken, ageVerified18Plus } = req.body as { accessToken?: string; ageVerified18Plus?: boolean };
+  if (!ageVerified18Plus) { res.status(403).json({ error: '18+ confirmation required.' }); return; }
+  const { url, anonKey } = getSupabaseEnv();
+  if (!url || !anonKey || !accessToken) { res.status(400).json({ error: 'Missing Supabase config or token.' }); return; }
+  const resp = await fetch(`${url}/auth/v1/user`, { headers: { Authorization: `Bearer ${accessToken}`, apikey: anonKey } });
+  if (!resp.ok) { res.status(401).json({ error: 'Invalid Supabase session.' }); return; }
+  const supaUser = (await resp.json()) as { email?: string; user_metadata?: { full_name?: string; name?: string; avatar_url?: string } };
+  if (!supaUser.email) { res.status(400).json({ error: 'No email on Supabase user.' }); return; }
+  const user = findOrCreateUserByEmail(supaUser.email, supaUser.user_metadata?.full_name || supaUser.user_metadata?.name);
+  const token = issueSessionToken(user.id);
+  res.json({ token, user });
+});
