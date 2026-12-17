@@ -17,6 +17,8 @@ import com.example.data.AnswerRepository
 import com.example.data.ChatMessageEntity
 import com.example.data.FriendEntity
 import com.example.data.FriendRepository
+import com.example.feedback.DeviceBrandProfile
+import com.example.feedback.FeedbackSettings
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -95,6 +97,8 @@ data class MainUiState(
   val chatImageUri: Uri? = null,
   val replyToChatMessage: ChatMessageEntity? = null,
   val enginePreference: AiEnginePreference = AiEnginePreference.AUTO,
+  val feedbackSettings: FeedbackSettings = FeedbackSettings(),
+  val detectedBrandProfile: DeviceBrandProfile = DeviceBrandProfile.SAMSUNG,
 ) {
   val configuredProviderCount: Int
     get() = providerStatuses.count { it.configured }
@@ -103,7 +107,12 @@ data class MainUiState(
     get() = providerStatuses.count { it.configured && !it.coolingDown }
 
   val geminiConfigured: Boolean
-    get() = providerStatuses.any { it.id == AiProviderId.GEMINI && it.configured }
+    get() = isEngineConfigured(AiEnginePreference.GEMINI)
+
+  fun isEngineConfigured(preference: AiEnginePreference): Boolean {
+    val id = preference.providerId ?: return readyProviderCount > 0
+    return providerStatuses.any { it.id == id && it.configured }
+  }
 
   val activeChatFriend: FriendEntity?
     get() = friends.firstOrNull { it.id == activeChatFriendId }
@@ -182,6 +191,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
   private val friendRepo = app.friendRepository
   private val authRepo = app.authRepository
   private val sessionPrefs = app.sessionPreferences
+  private val feedbackManager = app.feedbackManager
 
   private val localState = MutableStateFlow(LocalFormState())
   private val sessionLoaded = MutableStateFlow(false)
@@ -192,8 +202,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     if (friendId == null) flowOf(emptyList()) else friendRepo.observeMessages(friendId)
   }
 
-  private val sessionWithFlag = authRepo.sessionFlow.combine(sessionLoaded) { session, loaded ->
-    session to loaded
+  private val sessionWithFlag = combine(
+    authRepo.sessionFlow,
+    sessionLoaded,
+    sessionPrefs.feedbackSettingsFlow,
+  ) { session, loaded, feedback ->
+    Triple(session, loaded, feedback)
   }
 
   private val routerBundle = combine(
@@ -217,7 +231,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     routerBundle,
     friendsBundle,
     localState,
-  ) { (session, loaded), answers, (statuses, nextIdx), friendsTuple, local ->
+  ) { (session, loaded, feedback), answers, (statuses, nextIdx), friendsTuple, local ->
     MainUiState(
       session = session,
       sessionLoaded = loaded,
@@ -252,6 +266,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
       chatImageUri = local.chatImageUri,
       replyToChatMessage = local.replyToChatMessage,
       enginePreference = local.enginePreference,
+      feedbackSettings = feedback,
+      detectedBrandProfile = feedbackManager.currentDetectedBrand(),
     )
   }.stateIn(
     scope = viewModelScope,
@@ -259,12 +275,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     initialValue = MainUiState(
       providerStatuses = aiRouter.statuses.value,
       supabaseConfigured = authRepo.getSupabaseConfig().isReady,
+      detectedBrandProfile = feedbackManager.currentDetectedBrand(),
     ),
   )
 
   init {
     viewModelScope.launch {
       friendRepo.ensureDirectorySeeded()
+    }
+    viewModelScope.launch {
+      sessionPrefs.feedbackSettingsFlow.collect { settings ->
+        feedbackManager.updateSettings(settings)
+      }
     }
     viewModelScope.launch {
       authRepo.sessionFlow.collect { session ->
@@ -354,6 +376,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
   }
 
   fun updateProfileDetails(displayName: String, studentClass: String, bio: String) {
+    feedbackManager.playTapFeedback()
     viewModelScope.launch {
       sessionPrefs.updateProfile(
         displayName = displayName.trim(),
@@ -362,6 +385,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
       )
       localState.update { it.copy(selectedClass = studentClass) }
     }
+  }
+
+  fun updateFeedbackSettings(newSettings: FeedbackSettings, playPreview: Boolean = true) {
+    feedbackManager.updateSettings(newSettings)
+    if (playPreview) {
+      feedbackManager.playTapFeedback(newSettings)
+    }
+    viewModelScope.launch {
+      sessionPrefs.updateFeedbackSettings(newSettings)
+    }
+  }
+
+  fun testFeedback(settingsOverride: FeedbackSettings = uiState.value.feedbackSettings) {
+    feedbackManager.updateSettings(settingsOverride)
+    feedbackManager.playTestDemo(settingsOverride)
+  }
+
+  fun playTapFeedback() {
+    feedbackManager.playTapFeedback()
   }
 
   private fun applyAuthResult(result: AuthActionResult) {
@@ -433,11 +475,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         )
       }
 
-      val preferred = if (current.enginePreference == AiEnginePreference.GEMINI) {
-        AiProviderId.GEMINI
-      } else {
-        null
-      }
+      val preferred = current.enginePreference.providerId
 
       val result = answerRepo.askQuestion(
         question = prompt,
@@ -454,6 +492,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
       result.fold(
         onSuccess = {
+          feedbackManager.playAnswerReadyFeedback()
           localState.update {
             it.copy(
               isAsking = false,
@@ -480,11 +519,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
   fun rewriteAnswer(answerId: Long, mode: AnswerRewriteMode) {
     if (localState.value.rewritingAnswerId != null) return
-    val preferred = if (localState.value.enginePreference == AiEnginePreference.GEMINI) {
-      AiProviderId.GEMINI
-    } else {
-      null
-    }
+    feedbackManager.playTapFeedback()
+    val preferred = localState.value.enginePreference.providerId
     viewModelScope.launch {
       localState.update { it.copy(rewritingAnswerId = answerId, askError = null) }
       val result = answerRepo.rewriteAnswer(
@@ -497,6 +533,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
       )
       result.fold(
         onSuccess = {
+          feedbackManager.playAnswerReadyFeedback()
           localState.update { it.copy(rewritingAnswerId = null, activeTryingProvider = null) }
         },
         onFailure = { err ->
@@ -513,6 +550,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
   }
 
   fun toggleBookmark(id: Long) {
+    feedbackManager.playTapFeedback()
     viewModelScope.launch { answerRepo.toggleBookmark(id) }
   }
 
@@ -624,6 +662,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         replyToMessageId = replyTarget?.id,
         replyToPreview = replyPreview,
       )
+      feedbackManager.playMessageFeedback()
       localState.update {
         it.copy(
           chatMessageDraft = "",

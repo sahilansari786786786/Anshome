@@ -8,6 +8,9 @@ import com.example.auth.SupabaseAuthRepository
 import com.example.data.AnswerRepository
 import com.example.data.FriendEntity
 import com.example.data.FriendRepository
+import com.example.feedback.DeviceBrandProfile
+import com.example.feedback.DeviceFeedbackManager
+import com.example.feedback.FeedbackSettings
 import kotlinx.coroutines.test.runTest
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -359,5 +362,31 @@ class AnswerHomeLogicTest {
     assertEquals("Direct fallback ok", second.text)
     // Second call skips proxy after 404
     assertEquals(listOf("myproj.supabase.co", "api.groq.com", "api.groq.com"), calledHosts)
+  }
+
+  @Test
+  fun `device feedback manager detects all supported brands accurately`() {
+    assertEquals(DeviceBrandProfile.APPLE, DeviceFeedbackManager.detectBrandProfile("Apple", "iPhone"))
+    assertEquals(DeviceBrandProfile.SAMSUNG, DeviceFeedbackManager.detectBrandProfile("samsung", "samsung", "SM-S928B"))
+    assertEquals(DeviceBrandProfile.OPPO, DeviceFeedbackManager.detectBrandProfile("OPPO", "OPPO", "CPH2581"))
+    assertEquals(DeviceBrandProfile.REDMI, DeviceFeedbackManager.detectBrandProfile("Xiaomi", "Redmi", "Redmi Note 13"))
+    assertEquals(DeviceBrandProfile.REALME, DeviceFeedbackManager.detectBrandProfile("realme", "realme", "RMX3890"))
+    assertEquals(DeviceBrandProfile.VIVO, DeviceFeedbackManager.detectBrandProfile("vivo", "vivo", "V2307"))
+    assertEquals(DeviceBrandProfile.POCO, DeviceFeedbackManager.detectBrandProfile("Xiaomi", "POCO", "POCO X6 Pro"))
+    assertEquals(DeviceBrandProfile.INFINIX, DeviceFeedbackManager.detectBrandProfile("INFINIX", "Infinix", "Infinix GT 20"))
+  }
+
+  @Test
+  fun `manual brand profile overrides auto detection in feedback settings`() {
+    val custom = FeedbackSettings(brandProfile = DeviceBrandProfile.POCO)
+    assertEquals(
+      DeviceBrandProfile.POCO,
+      custom.effectiveBrand(manufacturer = "samsung", brand = "samsung", model = "Galaxy"),
+    )
+    val auto = FeedbackSettings(brandProfile = DeviceBrandProfile.AUTO)
+    assertEquals(
+      DeviceBrandProfile.INFINIX,
+      auto.effectiveBrand(manufacturer = "Infinix", brand = "Infinix", model = "Zero 30"),
+    )
   }
 }

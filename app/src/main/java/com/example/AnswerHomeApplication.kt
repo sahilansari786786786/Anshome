@@ -7,6 +7,7 @@ import com.example.data.AnswerDatabase
 import com.example.data.AnswerRepository
 import com.example.data.FriendRepository
 import com.example.data.SessionPreferences
+import com.example.feedback.DeviceFeedbackManager
 import java.util.concurrent.TimeUnit
 import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
@@ -25,6 +26,10 @@ class AnswerHomeApplication : Application() {
 
   val sessionPreferences: SessionPreferences by lazy {
     SessionPreferences(this)
+  }
+
+  val feedbackManager: DeviceFeedbackManager by lazy {
+    DeviceFeedbackManager(this)
   }
 
   val aiRouter: RotatingAiRouter by lazy {

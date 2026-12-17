@@ -36,6 +36,7 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.outlined.AddPhotoAlternate
 import androidx.compose.material.icons.outlined.Bolt
+import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material.icons.outlined.Hub
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
@@ -282,25 +283,33 @@ fun AskScreen(
             )
             AiEnginePreference.entries.forEach { option ->
               val selected = uiState.enginePreference == option
+              val needsKey = option.providerId != null && !uiState.isEngineConfigured(option)
               FilterChip(
                 selected = selected,
                 onClick = {
                   onSelectEngine(option)
-                  if (option == AiEnginePreference.GEMINI && !uiState.geminiConfigured) {
-                    onShowMessage("Add your Gemini secret in AI Studio Secrets for direct Gemini answers.")
+                  if (needsKey) {
+                    val keyHint = when (option) {
+                      AiEnginePreference.GEMINI -> "GEMINI_API_KEY"
+                      AiEnginePreference.CLOUDFLARE -> "CLOUDFLARE_API_TOKEN & CLOUDFLARE_ACCOUNT_ID"
+                      AiEnginePreference.OPENROUTER -> "OPENROUTER_API_KEY"
+                      AiEnginePreference.AUTO -> ""
+                    }
+                    onShowMessage("Add $keyHint in Secrets (or Supabase ai-proxy) for direct ${option.label} answers.")
                   }
                 },
                 label = {
-                  val suffix = if (option == AiEnginePreference.GEMINI && !uiState.geminiConfigured) {
-                    " (Key needed)"
-                  } else {
-                    ""
-                  }
+                  val suffix = if (needsKey) " (Key needed)" else ""
                   Text("${option.label}$suffix", style = MaterialTheme.typography.labelMedium)
                 },
                 leadingIcon = {
                   Icon(
-                    imageVector = if (option == AiEnginePreference.GEMINI) Icons.Filled.AutoAwesome else Icons.Outlined.Bolt,
+                    imageVector = when (option) {
+                      AiEnginePreference.GEMINI -> Icons.Filled.AutoAwesome
+                      AiEnginePreference.CLOUDFLARE -> Icons.Outlined.Cloud
+                      AiEnginePreference.OPENROUTER -> Icons.Outlined.Hub
+                      AiEnginePreference.AUTO -> Icons.Outlined.Bolt
+                    },
                     contentDescription = null,
                     modifier = Modifier.size(16.dp),
                   )

@@ -192,6 +192,7 @@ private fun AnswerHomeRoot(
   val currentDestination = backStackEntry?.destination
 
   fun navigateToTab(route: String) {
+    viewModel.playTapFeedback()
     navController.navigate(route) {
       popUpTo(navController.graph.findStartDestination().id) {
         saveState = true
@@ -330,11 +331,14 @@ private fun AnswerHomeRoot(
               uiState = uiState,
               onUpdateProfilePhoto = viewModel::updateProfilePhoto,
               onSaveProfileDetails = viewModel::updateProfileDetails,
+              onUpdateFeedbackSettings = viewModel::updateFeedbackSettings,
+              onTestFeedback = viewModel::testFeedback,
               onSelectEngine = viewModel::selectEnginePreference,
               onClearCooldowns = {
                 viewModel.clearCooldowns()
                 scope.launch { snackbarHostState.showSnackbar("All provider cooldowns reset") }
               },
+              onOpenAnswer = { navigateToTab(AppTab.LIBRARY.route) },
               onSignOut = viewModel::signOut,
               onShowMessage = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } },
             )

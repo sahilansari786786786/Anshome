@@ -32,10 +32,15 @@ serve(async (req: Request) => {
       return jsonResponse({ error: "Empty request" }, 400);
     }
 
-    const order: Array<"groq" | "gemini" | "cloudflare" | "openrouter"> =
-      body.preferredProvider === "gemini"
-        ? ["gemini", "groq", "cloudflare", "openrouter"]
-        : ["groq", "gemini", "cloudflare", "openrouter"];
+    const baseOrder: Array<"groq" | "gemini" | "cloudflare" | "openrouter"> = [
+      "groq",
+      "gemini",
+      "cloudflare",
+      "openrouter",
+    ];
+    const order = body.preferredProvider
+      ? [body.preferredProvider, ...baseOrder.filter((p) => p !== body.preferredProvider)]
+      : baseOrder;
 
     for (const provider of order) {
       try {

@@ -36,9 +36,14 @@ enum class AiProviderId(
   ),
 }
 
-enum class AiEnginePreference(val label: String) {
-  AUTO("Fast Mix"),
-  GEMINI("Gemini"),
+enum class AiEnginePreference(
+  val label: String,
+  val providerId: AiProviderId?,
+) {
+  AUTO("Fast Mix", null),
+  GEMINI("Gemini", AiProviderId.GEMINI),
+  CLOUDFLARE("Cloudflare", AiProviderId.CLOUDFLARE),
+  OPENROUTER("OpenRouter", AiProviderId.OPENROUTER),
 }
 
 enum class AnswerRewriteMode(
