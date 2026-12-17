@@ -23,7 +23,9 @@ jobs:
 
       - name: Accept Android SDK licenses
         run: |
-          yes | sdkmanager --licenses > /dev/null || true
+          if command -v sdkmanager >/dev/null 2>&1; then
+            yes | sdkmanager --licenses >/dev/null 2>&1 || true
+          fi
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -31,8 +33,9 @@ jobs:
       - name: Prepare debug keystore
         run: |
           if [ -f debug.keystore.base64 ]; then
-            base64 -d debug.keystore.base64 > debug.keystore
-          elif [ ! -f debug.keystore ]; then
+            base64 -d debug.keystore.base64 > debug.keystore || rm -f debug.keystore
+          fi
+          if [ ! -s debug.keystore ]; then
             keytool -genkeypair -v \
               -keystore debug.keystore \
               -storepass android \
@@ -56,18 +59,19 @@ jobs:
         run: |
           cp .env.example .env
           for key in VITE_SUPABASE_URL VITE_SUPABASE_ANON_KEY GROQ_API_KEY OPENROUTER_API_KEY CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID GEMINI_API_KEY; do
-            val="${!key}"
-            if [ -n "$val" ]; then
+            raw_val="${!key}"
+            clean_val="$(printf '%s' "$raw_val" | tr -d '\r\n"'\''' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+            if [ -n "$clean_val" ]; then
               grep -v "^${key}=" .env > .env.tmp || true
               mv .env.tmp .env
-              printf '%s=%s\n' "$key" "$val" >> .env
+              printf '%s=%s\n' "$key" "$clean_val" >> .env
             fi
           done
 
       - name: Build Debug APK
         run: |
           chmod +x ./gradlew
-          ./gradlew assembleDebug --no-daemon
+          ./gradlew assembleDebug --no-daemon --stacktrace
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
